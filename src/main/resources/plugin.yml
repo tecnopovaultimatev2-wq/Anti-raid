@@ -1,0 +1,35 @@
+name: KyroxAntiRaid
+version: 1.0.0
+main: com.kyrox.antiraid.KyroxAntiRaid
+api-version: '1.20'
+author: KYROX SMP
+description: KYROX SMP Anti Raid system
+
+commands:
+  perm:
+    description: KYROX - list the permissions a player has
+    usage: /perm check <player> [page]
+    permission: kyrox.antiraid.staff
+    permission-message: "§8[§c§lKYROX SMP§8]§r §cStaff only."
+  kyroxgui:
+    description: KYROX - open the Anti Raid menu
+    usage: /kyroxgui
+    aliases: [krgui, antiraidgui]
+    permission: kyrox.antiraid.staff
+    permission-message: "§8[§c§lKYROX SMP§8]§r §cStaff only."
+  kyroxwl:
+    description: KYROX - manage the whitelist group (console only)
+    usage: /kyroxwl <add|remove|list> [player]
+    permission: kyrox.antiraid.consoleonly
+    permission-message: "§8[§c§lKYROX SMP§8]§r §cConsole only."
+
+permissions:
+  kyrox.antiraid.alert:
+    description: Receive KYROX anti raid staff alerts
+    default: op
+  kyrox.antiraid.staff:
+    description: Use /perm check and /kyroxgui
+    default: op
+  kyrox.antiraid.consoleonly:
+    description: Nobody has this - keeps /kyroxwl console only
+    default: false
