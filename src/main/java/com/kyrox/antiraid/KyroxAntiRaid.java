@@ -58,7 +58,8 @@ import java.util.UUID;
  *  4. Anti /tpall (whitelist only)
  *  5. /perm check <player>
  *  6. LuckPerms lock (/lp = console only, no bypass)
- *  + KYROX whitelist group, log file for every trigger, staff GUI (/kyroxgui)
+ *  + KYROX whitelist group, log file for every trigger,
+ *  + staff menu /kyroxgui (native dialog screen on Paper 1.21.7+, chest menu on older)
  *
  * Permissions:
  *  kyrox.antiraid.alert -> receive staff alerts
@@ -78,11 +79,11 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     // ---------- settings (loaded from config.yml) ----------
-    private String spawnWorld;
-    private int minX, maxX, minY, maxY, minZ, maxZ;
-    private int bcLimit;
-    private long bcWindowMs;
-    private long bcCooldownMs;
+    String spawnWorld;
+    int minX, maxX, minY, maxY, minZ, maxZ;
+    int bcLimit;
+    long bcWindowMs;
+    long bcCooldownMs;
     private String banCommand;
     private Set<String> bcCommands = new HashSet<>();
     private Set<String> giveCommands = new HashSet<>();
@@ -92,12 +93,20 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
     // ---------- runtime state ----------
     private final Map<UUID, String> whitelist = new LinkedHashMap<>();
     private final Map<UUID, BcState> bcStates = new HashMap<>();
-    private final Deque<Hit> history = new ArrayDeque<>();
+    final Deque<Hit> history = new ArrayDeque<>();
     private int hitCounter = 0;
-    private String lastLavaPlacer = "UNKNOWN";
-    private long lastLavaTime = 0L;
+    String lastLavaPlacer = "UNKNOWN";
+    long lastLavaTime = 0L;
+    Location lastLavaLoc = null;
     private long lastFlowAlert = 0L;
+    int lavaCount = 0;
+    int cmdBlockCount = 0;
+    String lastCmdBlockWho = "none";
+    Location lastCmdBlockLoc = null;
+    long lastCmdBlockTime = 0L;
+    int bcBanCount = 0;
     private Path logPath;
+    private DialogMenu dialogMenu = null; // only set when the server supports dialogs
 
     // =====================================================================
     // STARTUP
@@ -136,6 +145,16 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
             if (pc != null) {
                 pc.setExecutor(this);
             }
+        }
+
+        // native dialog menu (Paper 1.21.7+). On older servers we use the chest menu.
+        try {
+            Class.forName("io.papermc.paper.dialog.Dialog");
+            dialogMenu = new DialogMenu(this);
+            getLogger().info("Dialog menu enabled (Paper 1.21.7+ detected).");
+        } catch (Throwable ex) {
+            dialogMenu = null;
+            getLogger().info("Dialogs not supported on this server version - using the chest menu.");
         }
 
         logEvent("STARTUP", "KYROX ANTI RAID enabled. Spawn world=" + spawnWorld);
@@ -202,7 +221,7 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         return ChatColor.translateAlternateColorCodes('&', s);
     }
 
-    private void msg(CommandSender to, String text) {
+    void msg(CommandSender to, String text) {
         to.sendMessage(color(PREFIX + text));
     }
 
@@ -218,7 +237,7 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
     }
 
     /** Append one line to plugins/KyroxAntiRaid/antiraid.log */
-    private synchronized void logEvent(String type, String details) {
+    synchronized void logEvent(String type, String details) {
         String line = "[" + LocalDateTime.now().format(TIME_FMT) + "] [" + type + "] " + details
                 + System.lineSeparator();
         try {
@@ -229,7 +248,7 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         }
     }
 
-    /** Save a trigger for the GUI (newest first, max 45). */
+    /** Save a trigger for the menu (newest first, max 45). */
     private void record(String type, String who, Location loc, String info) {
         hitCounter++;
         history.addFirst(new Hit(hitCounter, type, who, info, loc.clone(), System.currentTimeMillis()));
@@ -242,8 +261,23 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         return whitelist.containsKey(p.getUniqueId());
     }
 
-    private String coords(Location l) {
+    String coords(Location l) {
         return l.getBlockX() + "," + l.getBlockY() + "," + l.getBlockZ();
+    }
+
+    String ago(long time) {
+        long s = (System.currentTimeMillis() - time) / 1000L;
+        if (s < 60) {
+            return s + "s";
+        }
+        if (s < 3600) {
+            return (s / 60) + "m " + (s % 60) + "s";
+        }
+        return (s / 3600) + "h " + ((s % 3600) / 60) + "m";
+    }
+
+    int trackedBcPlayers() {
+        return bcStates.size();
     }
 
     /** True if the location is inside the spawn box (m = extra margin). */
@@ -277,6 +311,8 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         }
         lastLavaPlacer = p.getName();
         lastLavaTime = System.currentTimeMillis();
+        lastLavaLoc = l.clone();
+        lavaCount++;
         String c = coords(l);
         alert("LAVA ON SPAWN DETECTED (COORDINATE: " + c + ")");
         alert("LAVA PLACED BY: " + p.getName());
@@ -298,6 +334,8 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
             return;
         }
         lastFlowAlert = now;
+        lavaCount++;
+        lastLavaLoc = to.clone();
         String who = (now - lastLavaTime < 10 * 60 * 1000L) ? lastLavaPlacer : "UNKNOWN";
         String c = coords(to);
         alert("LAVA ON SPAWN DETECTED (COORDINATE: " + c + ")");
@@ -323,6 +361,10 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         e.setCancelled(true);
         Location l = e.getBlockPlaced().getLocation();
         String c = coords(l);
+        cmdBlockCount++;
+        lastCmdBlockWho = p.getName();
+        lastCmdBlockLoc = l.clone();
+        lastCmdBlockTime = System.currentTimeMillis();
         msg(p, "&cCommand blocks are blocked by KYROX ANTI RAID.");
         alert("COMMAND BLOCK PLACEMENT BLOCKED: " + p.getName() + " (COORDINATE: " + c + ")");
         logEvent("COMMAND BLOCK", "PLAYER=" + p.getName() + " COORD=" + c);
@@ -399,6 +441,7 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
                 e.setCancelled(true);
                 int count = s.count;
                 bcStates.remove(p.getUniqueId());
+                bcBanCount++;
                 alert("RAPID BROADCAST DETECTED: " + p.getName() + " CAUGHT AND BANNED ("
                         + count + " /BC IN " + (bcWindowMs / 1000L) + "s)");
                 logEvent("RAPID BC BAN", "PLAYER=" + p.getName() + " COUNT=" + count);
@@ -537,8 +580,8 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
     }
 
     // =====================================================================
-    // ANTI RAID GUI - /kyroxgui
-    // Slots 0-44 = newest triggers (click = teleport), bottom row = buttons
+    // ANTI RAID MENU - /kyroxgui
+    // Dialog screen on Paper 1.21.7+, chest menu as fallback
     // =====================================================================
     private boolean cmdGui(CommandSender sender) {
         if (!(sender instanceof Player)) {
@@ -550,6 +593,18 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
             msg(p, "&cStaff only.");
             return true;
         }
+
+        // 1) native dialog menu
+        if (dialogMenu != null) {
+            try {
+                dialogMenu.openMain(p);
+                return true;
+            } catch (Throwable ex) {
+                getLogger().warning("Dialog menu failed, using the chest menu instead: " + ex);
+            }
+        }
+
+        // 2) fallback chest menu
         GuiHolder holder = new GuiHolder();
         Inventory inv = Bukkit.createInventory(holder, 54, color("&c&lKYROX SMP &8- &4ANTI RAID"));
         holder.inv = inv;
@@ -633,17 +688,6 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         return item;
     }
 
-    private String ago(long time) {
-        long s = (System.currentTimeMillis() - time) / 1000L;
-        if (s < 60) {
-            return s + "s";
-        }
-        if (s < 3600) {
-            return (s / 60) + "m " + (s % 60) + "s";
-        }
-        return (s / 3600) + "h " + ((s % 3600) / 60) + "m";
-    }
-
     @EventHandler
     public void onGuiClick(InventoryClickEvent e) {
         Inventory top = e.getView().getTopInventory();
@@ -712,7 +756,8 @@ public class KyroxAntiRaid extends JavaPlugin implements Listener, CommandExecut
         long cooldownStart = 0L;
     }
 
-    private static final class Hit {
+    /** One recorded trigger (also used by DialogMenu). */
+    static final class Hit {
         final int id;
         final String type;
         final String who;
